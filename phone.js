@@ -181,78 +181,159 @@ function remote() {
   }
   setInterval(draw, 250);
 
-  const closeSheet = () => { sheet = null; show(live); draw(); };
-  function frame(kind, ...body) {
+  const closeSheet = () => { if (sheet && sheet.close) sheet.close(); sheet = null; show(live); draw(); };
+  function frame(kind, back, ...body) {
     const id = chosen, letter = make('span', { class: 'letter' }, id), title = make('span', { class: 'grow title cut' }, layout.surfaces.find(s => s.id === id).name);
-    show(make('div', { class: `page sheet ${kind}` }, make('div', { class: 'row' }, letter, title, button('Close', closeSheet)), ...body));
+    show(make('div', { class: `page sheet ${kind}` }, make('div', { class: 'row' }, letter, title, back ? button('Back', back) : button('Close', closeSheet)), ...body));
     return id;
   }
 
-  // Source: a video or a camera, and for how long.
-  let query = '', isCameras = false, span = 60;
-  const strips = new Map();
+  // Source: a gallery to find the video, then the video moving, for how long and where it goes.
+  let query = '', isCameras = false, span = 'once', worn = 'original';
+  const thumbs = new Map(); // what the Mac has sent, oldest first
   function openSource() {
-    let picked = null, items = [], asked = 0;
-    const list = make('div', { class: 'list grow' }), search = make('input', { class: 'search', type: 'search', placeholder: 'Search', value: query, autocomplete: 'off', autocapitalize: 'off', spellcheck: false, 'aria-label': 'Search videos' });
-    const videos = button('Videos', () => { isCameras = false; find(); }), cameras = button('Cameras', () => { isCameras = true; find(); });
-    const lengths = [[null, '∞'], [30, '0:30'], [60, '1:00'], [120, '2:00'], [300, '5:00']].map(([value, text]) => {
-      const key = button(text, () => { span = value; sheet.draw(); });
-      key.setAttribute('aria-label', value == null ? 'Until I change it' : text);
-      return { key, value };
-    });
-    const why = make('div', { class: 'why dim' });
-    const go = button('', () => {
-      go.disabled = true; put(go, 'Preparing');
-      order({ t: 'throw', s: id, m: picked, d: span }, (ok, reason) => { if (ok) { chosen = id; closeSheet(); } else { put(why, reason); sheet.isFailed = true; picked = null; sheet.draw(); } });
-    }, 'main');
-    const id = frame('source', make('div', { class: 'pair two' }, videos, cameras), search, list, make('div', { class: 'lengths' }, ...lengths.map(l => l.key)), why, go);
-    function find() {
+    let items = [], more = 0, asked = 0, from = 0, isAsking = false, top = 0;
+    const gallery = make('div', { class: 'gallery grow' });
+    const search = make('input', { class: 'search', type: 'search', placeholder: 'Search', value: query, autocomplete: 'off', autocapitalize: 'off', spellcheck: false, 'aria-label': 'Search videos' });
+    const videos = button('Videos', () => { isCameras = false; find(0); }), cameras = button('Cameras', () => { isCameras = true; find(0); });
+    const id = frame('source', null, make('div', { class: 'pair two' }, videos, cameras), search, gallery);
+    const page = gallery.parentNode;
+
+    function find(start) {
       videos.setAttribute('aria-pressed', !isCameras); cameras.setAttribute('aria-pressed', isCameras);
       search.hidden = isCameras;
-      asked = ++turn;
-      link.send({ t: 'find', q: isCameras ? '' : query, k: isCameras ? 'camera' : 'clip', n: asked });
+      asked = ++turn; from = start; isAsking = true;
+      link.send({ t: 'find', q: isCameras ? '' : query, k: isCameras ? 'camera' : 'clip', from: start, n: asked });
     }
     let typing = null;
-    search.addEventListener('input', () => { query = search.value.slice(0, 80); clearTimeout(typing); typing = setTimeout(find, 180); });
-    sheet = {
+    search.addEventListener('input', () => { query = search.value.slice(0, 80); clearTimeout(typing); typing = setTimeout(() => find(0), 180); });
+    const goOn = () => { if (!isAsking && more > 0 && gallery.scrollTop + gallery.clientHeight > gallery.scrollHeight - 700) find(items.length); };
+    gallery.addEventListener('scroll', goOn);
+
+    const nameOf = item => (isCameras ? item.name : item.name.replace(/\.[a-z0-9]{2,4}$/i, ''));
+    function card(item) {
+      const shot = make('span', { class: 'shot' }), long = make('span', { class: 'long' }, item.len ? clock(item.len) : '');
+      long.hidden = !item.len;
+      if (thumbs.has(item.id)) shot.append(make('img', { alt: '', src: thumbs.get(item.id) }));
+      shot.append(long);
+      // The picture is what tells one from another. A camera has none until it is on, so it says its name.
+      const key = make('button', { type: 'button', class: 'card', 'aria-label': nameOf(item), on: { click: () => { top = gallery.scrollTop; openPick(item); } } }, shot, ...(isCameras ? [make('span', { class: 'called' }, item.name)] : []));
+      key.dataset.id = item.id;
+      return key;
+    }
+    const cardOf = id => [...gallery.children].find(c => c.dataset.id === id);
+    const home = {
       found(m) {
         if (m.n !== asked) return;
-        items = m.items;
-        list.replaceChildren(...items.map(item => {
-          const row = make('button', { type: 'button', class: `item ${isCameras ? 'plain' : ''}`, on: { click: () => { picked = item.id; sheet.isFailed = false; sheet.draw(); } } }, make('span', { class: 'cut' }, item.name), make('span', { class: 'long' }, item.len == null ? '' : clock(item.len)));
-          row.dataset.id = item.id;
-          if (strips.has(item.id)) row.prepend(make('img', { alt: '', src: strips.get(item.id) }));
-          return row;
-        }));
-        if (!items.length) list.append(make('p', { class: 'dim' }, isCameras ? 'No camera is connected.' : query ? 'Nothing is called like that.' : 'Link a folder on the Mac first.'));
-        else if (m.more > 0) list.append(make('p', { class: 'dim' }, `${m.more} more. Search to find them.`));
-        if (!items.some(item => item.id === picked)) picked = null;
-        list.scrollTop = 0;
-        sheet.draw();
+        isAsking = false;
+        const start = m.from || 0;
+        if (start !== from) { more = 0; return; } // a Mac with an older Throw knows only the first ones
+        if (!start) { items = []; gallery.replaceChildren(); gallery.scrollTop = 0; }
+        items.push(...m.items); more = m.more;
+        gallery.append(...m.items.map(card));
+        if (!items.length) gallery.append(make('p', { class: 'dim' }, isCameras ? 'No camera is connected.' : query ? 'Nothing is called like that.' : 'Link a folder on the Mac first.'));
+        const wanted = m.items.map(item => item.id).filter(id => !thumbs.has(id));
+        if (wanted.length) link.send({ t: 'thumbs', ids: wanted, n: ++turn });
+        if (sheet === home) goOn();
       },
-      strip(m) { const row = [...list.children].find(r => r.dataset.id === m.id); if (row && !row.querySelector('img')) row.prepend(make('img', { alt: '', src: strips.get(m.id) })); },
-      draw() {
-        for (const row of list.children) if (row.dataset.id) row.setAttribute('aria-pressed', row.dataset.id === picked);
-        for (const { key, value } of lengths) key.setAttribute('aria-pressed', value === span);
-        const one = now.s[id];
-        if (!sheet.isFailed) put(why, one && one.after ? `Cuts into the list. Then ${one.after} plays from its start.` : 'It goes on the wall at once.');
-        if (go.textContent !== 'Preparing' || sheet.isFailed) { go.disabled = !picked; put(go, `Throw to ${id}`); }
+      thumb(m) { const own = cardOf(m.id); if (own && !own.querySelector('img')) own.firstChild.prepend(make('img', { alt: '', src: thumbs.get(m.id) })); },
+      length(m) {
+        const item = items.find(i => i.id === m.id), own = cardOf(m.id);
+        if (item) item.len = m.len;
+        if (own) { const long = own.querySelector('.long'); put(long, clock(m.len)); long.hidden = false; }
       },
+      draw() {},
     };
-    sheet.draw();
-    find();
+
+    function openPick(item) {
+      if (isCameras && span === 'once') span = 60; // a camera has no end of its own
+      let film = null, parts = [], isFailed = false, isGoing = false, mine = 0, isGone = false;
+      const video = make('video', { class: 'film', playsInline: true, muted: true, loop: true, autoplay: true, 'aria-label': `Preview of ${item.name}` });
+      video.muted = true; video.setAttribute('playsinline', ''); video.setAttribute('muted', '');
+      if (thumbs.has(item.id)) video.poster = thumbs.get(item.id);
+      const start = () => { const going = video.play(); if (going) going.catch(() => {}); };
+      video.addEventListener('error', () => { if (film) { URL.revokeObjectURL(film); film = null; video.removeAttribute('src'); video.load(); } }); // its still picture stays
+      video.addEventListener('click', () => { if (video.paused) start(); else video.pause(); });
+      const long = make('span', { class: 'dim' }), wait = make('div', { class: 'wait' });
+      const lengths = [['once', 'Once'], [30, '0:30'], [60, '1:00'], [300, '5:00'], [null, '∞']].filter(([value]) => !isCameras || value !== 'once').map(([value, text]) => {
+        const key = button(text, () => { span = value; sheet.draw(); });
+        key.setAttribute('aria-label', value === null ? 'Until I change it' : value === 'once' ? 'As long as the video lasts' : text);
+        return { key, value };
+      });
+      // Every effect in a row under the film: pressing one shows the video wearing it.
+      const canWear = catalog.effects.some(fx => fx.bank); // a Mac with an older Throw cannot
+      if (!canWear || ![...catalog.effects, ...catalog.presets].some(fx => fx.id === worn)) worn = 'original';
+      const row = make('div', { class: 'worn', role: 'group', 'aria-label': 'Effect' }, ...[{ id: 'original', name: 'No effect' }, ...catalog.presets, ...catalog.effects].map(fx => {
+        const key = button(fx.name, () => { if (worn === fx.id) return; worn = fx.id; ask(); sheet.draw(); });
+        key.dataset.id = fx.id;
+        return key;
+      }));
+      row.hidden = !canWear;
+      const drop = () => { video.pause(); video.removeAttribute('src'); if (film) URL.revokeObjectURL(film); film = null; parts = []; };
+      let waiting = null;
+      function ask() {
+        if (isCameras) return;
+        mine = ++turn;
+        clearTimeout(waiting); wait.style.width = '6%'; wait.hidden = false;
+        // The film before goes on until the new one arrives.
+        parts = [];
+        waiting = setTimeout(() => { if (!isGone) link.send({ t: 'preview', m: item.id, e: worn, n: mine }); }, film ? 220 : 0);
+      }
+      const why = make('div', { class: 'why dim' });
+      const go = button('', () => {
+        isGoing = true; isFailed = false; sheet.draw();
+        order({ t: 'throw', s: id, m: item.id, d: span, e: worn }, (ok, reason) => { if (ok) { chosen = id; closeSheet(); } else { isGoing = false; isFailed = true; put(why, reason); if (sheet && sheet.draw) sheet.draw(); } });
+      }, 'main');
+      const leave = () => { isGone = true; clearTimeout(waiting); link.send({ t: 'preview', m: null, n: ++turn }); drop(); };
+      frame('pick', () => { leave(); show(page); gallery.scrollTop = top; sheet = home; },
+        make('div', { class: 'screen' }, video, wait), make('div', { class: 'what grow' }, make('div', { class: 'name cut' }, nameOf(item)), long),
+        make('div', { class: 'do' }, row, make('div', { class: 'lengths' }, ...lengths.map(l => l.key)), why, go));
+      sheet = {
+        found: home.found, length(m) { home.length(m); if (m.id === item.id) item.len = m.len; sheet.draw(); },
+        thumb(m) { home.thumb(m); if (m.id === item.id) video.poster = thumbs.get(m.id); },
+        film(m) {
+          if (m.n !== mine) return;
+          if (!m.of) { wait.hidden = true; return; }
+          if (!Number.isInteger(m.i) || m.i !== parts.length || m.of > 300) return;
+          parts.push(Uint8Array.from(atob(m.b), c => c.charCodeAt(0)));
+          wait.style.width = `${Math.round(parts.length / m.of * 100)}%`;
+          if (parts.length < m.of) return;
+          if (film) URL.revokeObjectURL(film);
+          film = URL.createObjectURL(new Blob(parts, { type: 'video/mp4' })); parts = [];
+          wait.hidden = true; video.src = film; start();
+        },
+        close: leave,
+        draw() {
+          for (const { key, value } of lengths) key.setAttribute('aria-pressed', value === span);
+          for (const key of row.children) key.setAttribute('aria-pressed', key.dataset.id === worn);
+          put(long, isCameras ? 'Camera' : item.len ? clock(item.len) : '');
+          const one = now.s[id];
+          if (!isFailed) put(why, one && one.after ? `Cuts into the list. Then ${one.after} plays from its start.` : 'It goes on the wall at once.');
+          go.disabled = isGoing; put(go, isGoing ? 'Preparing' : `Throw to ${id}`);
+        },
+      };
+      sheet.draw();
+      const lit = [...row.children].find(key => key.dataset.id === worn);
+      if (lit && worn !== 'original') row.scrollLeft = lit.offsetLeft - row.offsetLeft - 60;
+      if (isCameras) wait.hidden = true; else ask();
+    }
+
+    sheet = home;
+    find(0);
   }
 
   // Effect: on what is on the wall now. The clock goes on.
   function openEffect() {
     const pads = make('div', { class: 'pads grow' }), why = make('div', { class: 'note', role: 'alert' });
-    const id = frame('effect', pads, why);
-    const all = [{ id: 'original', name: 'No effect' }, ...catalog.effects, ...catalog.presets];
+    const id = frame('effect', null, pads, why);
+    const all = [{ id: 'original', name: 'No effect' }, ...catalog.presets.map(fx => ({ ...fx, bank: 'Presets' })), ...catalog.effects];
+    let bank = null;
     for (const fx of all) {
+      if (fx.bank && fx.bank !== bank) { bank = fx.bank; pads.append(make('div', { class: 'bank dim' }, bank)); }
       const key = button(fx.name, () => { const one = now.s[id]; if (one) order({ t: 'effect', s: id, a: one.a, e: fx.id }, (ok, reason) => put(why, ok ? '' : reason)); }, 'cut');
       key.dataset.id = fx.id; pads.append(key);
     }
-    sheet = { draw() { const one = now.s[id]; for (const key of pads.children) key.setAttribute('aria-pressed', !!one && (one.p ? key.dataset.id === one.p : key.dataset.id === one.k)); } };
+    sheet = { draw() { const one = now.s[id]; for (const key of pads.querySelectorAll('button')) key.setAttribute('aria-pressed', !!one && (one.p ? key.dataset.id === one.p : key.dataset.id === one.k)); } };
     sheet.draw();
   }
 
@@ -266,10 +347,12 @@ function remote() {
       } else if (m.t === 'catalog') catalog = m;
       else if (m.t === 'state') { now = m; at = performance.now(); draw(); }
       else if (m.t === 'found') { if (sheet && sheet.found) sheet.found(m); }
-      else if (m.t === 'strip' && /^[A-Za-z0-9+/=]+$/.test(m.jpg)) {
-        if (strips.size > 300) strips.delete(strips.keys().next().value);
-        strips.set(m.id, `data:image/jpeg;base64,${m.jpg}`);
-        if (sheet && sheet.strip) sheet.strip(m);
+      else if (m.t === 'film') { if (sheet && sheet.film) sheet.film(m); }
+      else if (m.t === 'length') { if (sheet && sheet.length) sheet.length(m); }
+      else if (m.t === 'thumb' && /^[A-Za-z0-9+/=]+$/.test(m.jpg)) {
+        if (thumbs.size > 800) thumbs.delete(thumbs.keys().next().value);
+        thumbs.set(m.id, `data:image/jpeg;base64,${m.jpg}`);
+        if (sheet && sheet.thumb) sheet.thumb(m);
       } else if (m.t === 'done') { const done = pending.get(m.n); pending.delete(m.n); if (done) done(m.ok === true, m.why); }
     },
   };
